@@ -29,7 +29,7 @@ function Empty({children}:{children:string}){return <p className="rounded-2xl bg
 export default function StudyTabs({tab,name,goal:dailyGoal,onToast,onNavigate,assistantEnabled,onAssistantChange,avatar,onNameChange,onAvatarChange,onAvatarDataChange,wallpaper,wallpaperOffsetY,onWallpaperOffsetYChange,onWallpaperChange}:{tab:TabId;name:string;goal:number;onToast:(s:string)=>void;onNavigate:(tab:TabId)=>void;assistantEnabled:boolean;onAssistantChange:(v:boolean)=>void;avatar:string;onNameChange:(v:string)=>void;onAvatarChange:(f?:File)=>void;onAvatarDataChange:(value:string)=>void;wallpaper:string;wallpaperOffsetY:number;onWallpaperOffsetYChange:(v:number)=>void;onWallpaperChange:(v:string)=>void}){
  const [data,setData]=useState<AppData>(blank),[ready,setReady]=useState(false),[canPersist,setCanPersist]=useState(true);
  const [knownWords,setKnownWords]=useState<string[]>([]),[knownWordsReady,setKnownWordsReady]=useState(false),[dailySelections,setDailySelections]=useState<Record<string,string[]>>({}),[flashcardSessions,setFlashcardSessions]=useState<Record<string,unknown>>({}),[pomodoroHistory,setPomodoroHistory]=useState<PomodoroHistoryEntry[]>([]),[focusSessionsSinceLongBreak,setFocusSessionsSinceLongBreak]=useState(0);
- const cloudRevision=useRef(0),latestCloudData=useRef<{study:AppData;knownWordIds:string[];dailySelections:Record<string,string[]>;flashcardSessions:Record<string,unknown>;pomodoroHistory:PomodoroHistoryEntry[];pomodoroRounds:number}>({study:blank,knownWordIds:[],dailySelections:{},flashcardSessions:{},pomodoroHistory:[],pomodoroRounds:0}),saveQueue=useRef(Promise.resolve());
+ const cloudRevision=useRef(0),skipInitialCloudSave=useRef(true),latestCloudData=useRef<{study:AppData;knownWordIds:string[];dailySelections:Record<string,string[]>;flashcardSessions:Record<string,unknown>;pomodoroHistory:PomodoroHistoryEntry[];pomodoroRounds:number}>({study:blank,knownWordIds:[],dailySelections:{},flashcardSessions:{},pomodoroHistory:[],pomodoroRounds:0}),saveQueue=useRef(Promise.resolve());
  const [theme,setTheme]=useState<"blue"|"dark">("blue");
  const [profileOpen,setProfileOpen]=useState(false),[profileName,setProfileName]=useState(name),[profileAvatarFile,setProfileAvatarFile]=useState<File|null>(null),[profileAvatarPreview,setProfileAvatarPreview]=useState(avatar); const wallpaperInputRef=useRef<HTMLInputElement>(null);
  const [gradeDraft,setGradeDraft]=useState({subject:"",weight:"1",score:""});
@@ -65,6 +65,9 @@ export default function StudyTabs({tab,name,goal:dailyGoal,onToast,onNavigate,as
  },[]);
  useEffect(()=>{
   if(!ready||!canPersist||!knownWordsReady)return;
+  // Hydrating the cloud document changes React state, but is not a user edit.
+  // Do not write it back: multiple open windows can otherwise race at the same revision.
+  if(skipInitialCloudSave.current){skipInitialCloudSave.current=false;return;}
   const snapshot={study:{...data,avatar:"",theme},knownWordIds:knownWords,dailySelections,flashcardSessions,pomodoroHistory,pomodoroRounds:focusSessionsSinceLongBreak};
   latestCloudData.current=snapshot;
   const timer=window.setTimeout(()=>{
@@ -73,7 +76,7 @@ export default function StudyTabs({tab,name,goal:dailyGoal,onToast,onNavigate,as
     const payload=latestCloudData.current;
     try{
      const response=await fetch("/api/data",{method:"PUT",headers:{"content-type":"application/json"},body:JSON.stringify({data:payload,expectedRevision:cloudRevision.current})});
-     if(response.status===409){setCanPersist(false);onToast("Dữ liệu đã được thay đổi ở thiết bị khác. Tạm dừng lưu để bảo vệ bản cloud hiện tại.");return;}
+     if(response.status===409){setCanPersist(false);onToast("Bản cloud đã thay đổi sau khi trang này tải. Tạm dừng lưu để tránh ghi đè; hãy tải lại trang trước khi tiếp tục.");return;}
      if(!response.ok)throw new Error("cloud write failed");
      const result=await response.json() as {revision:number};cloudRevision.current=result.revision;
     }catch{setCanPersist(false);onToast("Không lưu được dữ liệu lên cloud. Đã tạm dừng chỉnh sửa để tránh mất thay đổi.");}
@@ -128,7 +131,7 @@ export default function StudyTabs({tab,name,goal:dailyGoal,onToast,onNavigate,as
  const focusTimeLabel=focusMinutesToday>=60?Math.floor(focusMinutesToday/60)+" giờ "+(focusMinutesToday%60?focusMinutesToday%60+" phút":""):focusMinutesToday+" phút";
  if(tab==="archive")return <LearningArchive/>;
   if(!ready)return <div className="grid min-h-[50vh] place-items-center text-sm text-slate-500">Đang tải dữ liệu học tập an toàn…</div>;
-  if(!canPersist)return <div role="alert" className="mx-auto mt-10 max-w-xl rounded-3xl border border-amber-200 bg-amber-50 p-6 text-center text-sm leading-6 text-amber-900">ISHTAR chưa thể lưu an toàn với tài khoản này, nên các chỉnh sửa đang bị khóa để bảo vệ dữ liệu cloud. Hãy tải lại trang khi kết nối ổn định.</div>;
+ if(!canPersist)return <div role="alert" className="mx-auto mt-10 max-w-xl rounded-3xl border border-amber-200 bg-amber-50 p-6 text-center text-sm leading-6 text-amber-900">ISHTAR đang tạm dừng chỉnh sửa vì chưa thể xác nhận dữ liệu cloud mới nhất. Hãy tải lại trang để lấy bản mới nhất trước khi tiếp tục.</div>;
   if(tab==="overview")return <div className="ishtar-dashboard">
  <div className="ishtar-dashboard__greeting"><h1>Chào mừng trở lại, {name||"bạn"}!</h1><p>Học tập là hành trình, và bạn đang đi đúng hướng.</p></div>
  <div className="ishtar-dashboard__stats">
@@ -263,3 +266,4 @@ function GoalPanel({goal,score,setScore,addScore,remove}:{goal:Goal;score:string
  const scoreLabel=goal.exam==="IELTS"?"Band IELTS (0–9, bước 0.5)":goal.exam==="SAT"?"Điểm SAT (400–1600, bước 10)":goal.exam==="JLPT"?"Tổng điểm JLPT (0–180)":"Điểm TOEIC L&R (10–990, bước 5)";
  return <div className="rounded-3xl bg-stone-50 p-4 sm:p-5"><div className="flex items-center justify-between"><div><b>{goal.exam} · mục tiêu {goal.target}</b><p className="text-xs text-stone-400">Ngày thi: {goal.examDate}</p></div><button onClick={remove}><Trash2 size={17} className="text-stone-300"/></button></div><form onSubmit={e=>{e.preventDefault();addScore(score)}} className="mt-4 flex gap-2"><input className="min-w-0 flex-1 rounded-xl bg-white px-3 py-2 text-sm outline-none ring-1 ring-stone-100" type="number" min={scale.min} max={scale.max} step={scale.step} placeholder={scoreLabel} value={score} onChange={e=>setScore(e.target.value)}/><button className="rounded-xl bg-sky-500 px-4 text-sm font-semibold text-white">Thêm điểm</button></form><div className="mt-4 h-56 w-full">{chart.length?<ResponsiveContainer width="100%" height="100%"><LineChart data={chart}><CartesianGrid strokeDasharray="3 3" stroke="#eeeae4"/><XAxis dataKey="date" tick={{fontSize:11}}/><YAxis domain={[chartMin,chartMax]} ticks={scale.ticks} tick={{fontSize:11}}/><Tooltip/><Line type="monotone" dataKey="score" stroke="#38a3d1" strokeWidth={3} dot={{r:4}}/></LineChart></ResponsiveContainer>:<div className="grid h-full place-items-center text-sm text-stone-400">Thêm điểm thi thử để tạo biểu đồ tiến độ.</div>}</div></div>
 }
+
