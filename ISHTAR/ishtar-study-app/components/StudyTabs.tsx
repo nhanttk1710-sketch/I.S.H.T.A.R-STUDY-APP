@@ -7,8 +7,10 @@ import ImportantEventsCalendar from "./ImportantEventsCalendar";
 import VocabularyVault from "./VocabularyVault";
 import DataBackup from "./DataBackup";
 import LearningArchive from "./LearningArchive";
+import { readLegacyMusicPlaylists } from "./MusicPlaylist";
 import { appendLearningEvent } from "./learningArchiveStorage";
-import { EMPTY_STUDY_DATA as blank, isStudyData, normalizeStudyData } from "./studyStorage";
+import { EMPTY_STUDY_DATA as blank, normalizeStudyData } from "./studyStorage";
+import { isCloudStudyData, type MusicPlaylist as Playlist } from "@/lib/study-data";
 
 const days=["Thứ 2","Thứ 3","Thứ 4","Thứ 5","Thứ 6","Thứ 7","Chủ nhật"];
 const uid=()=>Math.random().toString(36).slice(2,10);
@@ -26,10 +28,10 @@ function Heading({title,desc}:{title:string;desc:string}){return <div className=
 function Empty({children}:{children:string}){return <p className="rounded-2xl bg-stone-50 p-6 text-center text-sm text-stone-400">{children}</p>}
 
 
-export default function StudyTabs({tab,name,goal:dailyGoal,onToast,onNavigate,assistantEnabled,onAssistantChange,avatar,onNameChange,onAvatarChange,onAvatarDataChange,wallpaper,wallpaperOffsetY,onWallpaperOffsetYChange,onWallpaperChange}:{tab:TabId;name:string;goal:number;onToast:(s:string)=>void;onNavigate:(tab:TabId)=>void;assistantEnabled:boolean;onAssistantChange:(v:boolean)=>void;avatar:string;onNameChange:(v:string)=>void;onAvatarChange:(f?:File)=>void;onAvatarDataChange:(value:string)=>void;wallpaper:string;wallpaperOffsetY:number;onWallpaperOffsetYChange:(v:number)=>void;onWallpaperChange:(v:string)=>void}){
+export default function StudyTabs({tab,name,goal:dailyGoal,onToast,onNavigate,assistantEnabled,onAssistantChange,avatar,onNameChange,onAvatarChange,onAvatarDataChange,wallpaper,wallpaperOffsetY,onWallpaperOffsetYChange,onWallpaperChange,musicPlaylists,onMusicPlaylistsChange,onPlaylistCloudStatusChange}:{tab:TabId;name:string;goal:number;onToast:(s:string)=>void;onNavigate:(tab:TabId)=>void;assistantEnabled:boolean;onAssistantChange:(v:boolean)=>void;avatar:string;onNameChange:(v:string)=>void;onAvatarChange:(f?:File)=>void;onAvatarDataChange:(value:string)=>void;wallpaper:string;wallpaperOffsetY:number;onWallpaperOffsetYChange:(v:number)=>void;onWallpaperChange:(v:string)=>void;musicPlaylists:Playlist[];onMusicPlaylistsChange:(next:Playlist[]|((current:Playlist[])=>Playlist[]))=>void;onPlaylistCloudStatusChange:(ready:boolean,canEdit:boolean)=>void}){
  const [data,setData]=useState<AppData>(blank),[ready,setReady]=useState(false),[canPersist,setCanPersist]=useState(true);
  const [knownWords,setKnownWords]=useState<string[]>([]),[knownWordsReady,setKnownWordsReady]=useState(false),[dailySelections,setDailySelections]=useState<Record<string,string[]>>({}),[flashcardSessions,setFlashcardSessions]=useState<Record<string,unknown>>({}),[pomodoroHistory,setPomodoroHistory]=useState<PomodoroHistoryEntry[]>([]),[focusSessionsSinceLongBreak,setFocusSessionsSinceLongBreak]=useState(0);
- const cloudRevision=useRef(0),skipInitialCloudSave=useRef(true),latestCloudData=useRef<{study:AppData;knownWordIds:string[];dailySelections:Record<string,string[]>;flashcardSessions:Record<string,unknown>;pomodoroHistory:PomodoroHistoryEntry[];pomodoroRounds:number}>({study:blank,knownWordIds:[],dailySelections:{},flashcardSessions:{},pomodoroHistory:[],pomodoroRounds:0}),saveQueue=useRef(Promise.resolve());
+ const cloudRevision=useRef(0),skipInitialCloudSave=useRef(true),needsPlaylistMigration=useRef(false),latestCloudData=useRef<{study:AppData;musicPlaylists:Playlist[];knownWordIds:string[];dailySelections:Record<string,string[]>;flashcardSessions:Record<string,unknown>;pomodoroHistory:PomodoroHistoryEntry[];pomodoroRounds:number}>({study:blank,musicPlaylists:[],knownWordIds:[],dailySelections:{},flashcardSessions:{},pomodoroHistory:[],pomodoroRounds:0}),saveQueue=useRef(Promise.resolve());
  const [theme,setTheme]=useState<"blue"|"dark">("blue");
  const [profileOpen,setProfileOpen]=useState(false),[profileName,setProfileName]=useState(name),[profileAvatarFile,setProfileAvatarFile]=useState<File|null>(null),[profileAvatarPreview,setProfileAvatarPreview]=useState(avatar); const wallpaperInputRef=useRef<HTMLInputElement>(null);
  const [gradeDraft,setGradeDraft]=useState({subject:"",weight:"1",score:""});
@@ -41,24 +43,34 @@ export default function StudyTabs({tab,name,goal:dailyGoal,onToast,onNavigate,as
    try{
     const response=await fetch("/api/data",{cache:"no-store"});
     if(!response.ok)throw new Error("Không tải được dữ liệu cloud.");
-    const result=await response.json() as {data?:{study?:unknown;knownWordIds?:unknown;dailySelections?:unknown;flashcardSessions?:unknown;pomodoroHistory?:unknown;pomodoroRounds?:unknown};revision?:number};
+    const result=await response.json() as {data?:unknown;revision?:unknown};
     if(!active)return;
-    const cloudStudy=isStudyData(result.data?.study)?normalizeStudyData(result.data!.study as AppData):blank;
-    const cloudKnown=Array.isArray(result.data?.knownWordIds)?result.data!.knownWordIds.filter((id):id is string=>typeof id==="string"):[];
-    const cloudDaily=result.data?.dailySelections&&typeof result.data.dailySelections==="object"&&!Array.isArray(result.data.dailySelections)?result.data.dailySelections as Record<string,string[]>:{};
-    const cloudSessions=result.data?.flashcardSessions&&typeof result.data.flashcardSessions==="object"&&!Array.isArray(result.data.flashcardSessions)?result.data.flashcardSessions as Record<string,unknown>:{};
-    const cloudPomodoro=Array.isArray(result.data?.pomodoroHistory)?result.data!.pomodoroHistory.filter((x):x is PomodoroHistoryEntry=>Boolean(x)&&typeof x.id==="string"&&typeof x.startedAt==="number"&&typeof x.durationSeconds==="number"&&typeof x.subject==="string").slice(0,100):[];
-    const cloudRounds=Number.isInteger(result.data?.pomodoroRounds)&&Number(result.data?.pomodoroRounds)>=0&&Number(result.data?.pomodoroRounds)<4?Number(result.data?.pomodoroRounds):0;
-    cloudRevision.current=Number.isSafeInteger(result.revision)?Number(result.revision):0;
+    if(!isCloudStudyData(result.data)||!Number.isSafeInteger(result.revision)||Number(result.revision)<0)throw new Error("Dữ liệu cloud không đúng cấu trúc an toàn.");
+    const cloudStudy=normalizeStudyData(result.data.study);
+    const cloudKnown=result.data.knownWordIds;
+    const cloudDaily=result.data.dailySelections;
+    const cloudSessions=result.data.flashcardSessions;
+    const cloudPomodoro=result.data.pomodoroHistory;
+    const cloudRounds=result.data.pomodoroRounds;
+    const revision=Number(result.revision);
+    const cloudPlaylists=result.data.musicPlaylists;
+    if(revision===0||cloudPlaylists===undefined){
+     const legacy=readLegacyMusicPlaylists();
+     onMusicPlaylistsChange(legacy.playlists);
+     needsPlaylistMigration.current=legacy.playlists.length>0;
+     if(legacy.warning)onToast(legacy.warning);
+    }else onMusicPlaylistsChange(cloudPlaylists);
+    cloudRevision.current=revision;
     setData(cloudStudy);setKnownWords(cloudKnown);setTheme(cloudStudy.theme==="dark"?"dark":"blue");
     if(cloudStudy.name)onNameChange(cloudStudy.name);onAvatarDataChange(cloudStudy.avatar||"");
     setDailySelections(cloudDaily);
     setFlashcardSessions(cloudSessions);
     setPomodoroHistory(cloudPomodoro);setFocusSessionsSinceLongBreak(cloudRounds);setRound(cloudRounds+1);
-    latestCloudData.current={study:cloudStudy,knownWordIds:cloudKnown,dailySelections:cloudDaily,flashcardSessions:cloudSessions,pomodoroHistory:cloudPomodoro,pomodoroRounds:cloudRounds};
+    latestCloudData.current={study:cloudStudy,musicPlaylists:cloudPlaylists??[],knownWordIds:cloudKnown,dailySelections:cloudDaily,flashcardSessions:cloudSessions,pomodoroHistory:cloudPomodoro,pomodoroRounds:cloudRounds};
     setCanPersist(true);
+    onPlaylistCloudStatusChange(true,true);
    }catch{
-    if(active){setCanPersist(false);onToast("Không tải được dữ liệu tài khoản. Đang ở chế độ chỉ đọc để tránh ghi đè dữ liệu.");}
+    if(active){setCanPersist(false);onPlaylistCloudStatusChange(false,false);onToast("Không tải được dữ liệu tài khoản. Đang ở chế độ chỉ đọc để tránh ghi đè dữ liệu.");}
    }finally{if(active){setReady(true);setKnownWordsReady(true);}}
   })();
   return()=>{active=false};
@@ -67,8 +79,8 @@ export default function StudyTabs({tab,name,goal:dailyGoal,onToast,onNavigate,as
   if(!ready||!canPersist||!knownWordsReady)return;
   // Hydrating the cloud document changes React state, but is not a user edit.
   // Do not write it back: multiple open windows can otherwise race at the same revision.
-  if(skipInitialCloudSave.current){skipInitialCloudSave.current=false;return;}
-  const snapshot={study:{...data,avatar:"",theme},knownWordIds:knownWords,dailySelections,flashcardSessions,pomodoroHistory,pomodoroRounds:focusSessionsSinceLongBreak};
+  if(skipInitialCloudSave.current){skipInitialCloudSave.current=false;if(!needsPlaylistMigration.current)return;}
+  const snapshot={study:{...data,avatar:"",theme},musicPlaylists,knownWordIds:knownWords,dailySelections,flashcardSessions,pomodoroHistory,pomodoroRounds:focusSessionsSinceLongBreak};
   latestCloudData.current=snapshot;
   const timer=window.setTimeout(()=>{
    saveQueue.current=saveQueue.current.then(async()=>{
@@ -76,14 +88,14 @@ export default function StudyTabs({tab,name,goal:dailyGoal,onToast,onNavigate,as
     const payload=latestCloudData.current;
     try{
      const response=await fetch("/api/data",{method:"PUT",headers:{"content-type":"application/json"},body:JSON.stringify({data:payload,expectedRevision:cloudRevision.current})});
-     if(response.status===409){setCanPersist(false);onToast("Bản cloud đã thay đổi sau khi trang này tải. Tạm dừng lưu để tránh ghi đè; hãy tải lại trang trước khi tiếp tục.");return;}
+     if(response.status===409){setCanPersist(false);onPlaylistCloudStatusChange(true,false);onToast("Bản cloud đã thay đổi sau khi trang này tải. Tạm dừng lưu để tránh ghi đè; hãy tải lại trang trước khi tiếp tục.");return;}
      if(!response.ok)throw new Error("cloud write failed");
-     const result=await response.json() as {revision:number};cloudRevision.current=result.revision;
-    }catch{setCanPersist(false);onToast("Không lưu được dữ liệu lên cloud. Đã tạm dừng chỉnh sửa để tránh mất thay đổi.");}
+     const result=await response.json() as {revision:number};cloudRevision.current=result.revision;needsPlaylistMigration.current=false;
+    }catch{setCanPersist(false);onPlaylistCloudStatusChange(true,false);onToast("Không lưu được dữ liệu lên cloud. Đã tạm dừng chỉnh sửa để tránh mất thay đổi.");}
    });
   },700);
   return()=>window.clearTimeout(timer);
- },[data,theme,knownWords,dailySelections,flashcardSessions,pomodoroHistory,focusSessionsSinceLongBreak,ready,knownWordsReady,canPersist]);
+ },[data,theme,musicPlaylists,knownWords,dailySelections,flashcardSessions,pomodoroHistory,focusSessionsSinceLongBreak,ready,knownWordsReady,canPersist]);
  useEffect(()=>{document.documentElement.dataset.theme=theme==="dark"?"blue":theme;document.documentElement.classList.toggle("dark-theme",theme==="dark")},[theme]);
  const [taskTitle,setTaskTitle]=useState(""),[taskSubject,setTaskSubject]=useState(""),[taskDue,setTaskDue]=useState("");
  const [taskFilter,setTaskFilter]=useState<"all"|"pending"|"done"|"overdue">("all"),[taskEditId,setTaskEditId]=useState("");
@@ -266,4 +278,3 @@ function GoalPanel({goal,score,setScore,addScore,remove}:{goal:Goal;score:string
  const scoreLabel=goal.exam==="IELTS"?"Band IELTS (0–9, bước 0.5)":goal.exam==="SAT"?"Điểm SAT (400–1600, bước 10)":goal.exam==="JLPT"?"Tổng điểm JLPT (0–180)":"Điểm TOEIC L&R (10–990, bước 5)";
  return <div className="rounded-3xl bg-stone-50 p-4 sm:p-5"><div className="flex items-center justify-between"><div><b>{goal.exam} · mục tiêu {goal.target}</b><p className="text-xs text-stone-400">Ngày thi: {goal.examDate}</p></div><button onClick={remove}><Trash2 size={17} className="text-stone-300"/></button></div><form onSubmit={e=>{e.preventDefault();addScore(score)}} className="mt-4 flex gap-2"><input className="min-w-0 flex-1 rounded-xl bg-white px-3 py-2 text-sm outline-none ring-1 ring-stone-100" type="number" min={scale.min} max={scale.max} step={scale.step} placeholder={scoreLabel} value={score} onChange={e=>setScore(e.target.value)}/><button className="rounded-xl bg-sky-500 px-4 text-sm font-semibold text-white">Thêm điểm</button></form><div className="mt-4 h-56 w-full">{chart.length?<ResponsiveContainer width="100%" height="100%"><LineChart data={chart}><CartesianGrid strokeDasharray="3 3" stroke="#eeeae4"/><XAxis dataKey="date" tick={{fontSize:11}}/><YAxis domain={[chartMin,chartMax]} ticks={scale.ticks} tick={{fontSize:11}}/><Tooltip/><Line type="monotone" dataKey="score" stroke="#38a3d1" strokeWidth={3} dot={{r:4}}/></LineChart></ResponsiveContainer>:<div className="grid h-full place-items-center text-sm text-stone-400">Thêm điểm thi thử để tạo biểu đồ tiến độ.</div>}</div></div>
 }
-
