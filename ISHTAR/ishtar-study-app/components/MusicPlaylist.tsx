@@ -5,9 +5,7 @@ import {
   Music2, Plus, Trash2, Play, Pause, SkipBack, SkipForward,
   Repeat, Repeat1, ChevronUp, ChevronDown, ListMusic, Disc3,
 } from "lucide-react";
-
-type Track = { id: string; title: string; videoId: string };
-type Playlist = { id: string; name: string; tracks: Track[] };
+import { isMusicPlaylistArray, type MusicPlaylist as Playlist, type MusicTrack as Track } from "@/lib/study-data";
 type RepeatMode = "off" | "all" | "one";
 
 declare global {
@@ -24,20 +22,20 @@ const uid = () => typeof crypto !== "undefined" && "randomUUID" in crypto
   ? crypto.randomUUID()
   : `${Date.now()}-${Math.random().toString(36).slice(2)}`;
 
-function isTrack(value: unknown): value is Track {
-  if (!value || typeof value !== "object") return false;
-  const item = value as Record<string, unknown>;
-  return typeof item.id === "string" && typeof item.title === "string" &&
-    typeof item.videoId === "string" && /^[\w-]{11}$/.test(item.videoId);
-}
-
-function isPlaylistArray(value: unknown): value is Playlist[] {
-  return Array.isArray(value) && value.every((entry) => {
-    if (!entry || typeof entry !== "object") return false;
-    const item = entry as Record<string, unknown>;
-    return typeof item.id === "string" && typeof item.name === "string" &&
-      Array.isArray(item.tracks) && item.tracks.every(isTrack);
-  });
+export function readLegacyMusicPlaylists(): { playlists: Playlist[]; warning?: string } {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEY);
+    if (!raw) return { playlists: [] };
+    const parsed: unknown = JSON.parse(raw);
+    if (isMusicPlaylistArray(parsed)) return { playlists: parsed };
+    localStorage.setItem(CORRUPT_KEY, raw);
+    const backupRaw = localStorage.getItem(BACKUP_KEY);
+    const backup: unknown = backupRaw ? JSON.parse(backupRaw) : null;
+    if (isMusicPlaylistArray(backup)) return { playlists: backup, warning: "Playlist trên thiết bị bị lỗi; đã lấy bản sao lưu để đồng bộ." };
+    return { playlists: [], warning: "Playlist trên thiết bị bị lỗi. Bản gốc vẫn được giữ lại, nhưng chưa thể nhập lên cloud." };
+  } catch {
+    return { playlists: [], warning: "Không đọc được Playlist trên thiết bị. Dữ liệu gốc vẫn được giữ lại." };
+  }
 }
 
 function parseVideoId(value: string) {
@@ -59,12 +57,26 @@ function parseVideoId(value: string) {
 export default function MusicPlaylist({
   onToast,
   visible = true,
+  playlists,
+  onPlaylistsChange,
+  cloudReady,
+  canEdit,
 }: {
   onToast: (message: string) => void;
   visible?: boolean;
+  playlists: Playlist[];
+  onPlaylistsChange: (next: Playlist[] | ((current: Playlist[]) => Playlist[])) => void;
+  cloudReady: boolean;
+  canEdit: boolean;
 }) {
-  const [lists, setLists] = useState<Playlist[]>([]);
-  const [ready, setReady] = useState(false);
+  const lists = playlists;
+  const setLists = (next: Playlist[] | ((current: Playlist[]) => Playlist[])) => {
+    if (!canEdit) {
+      onToast("Playlist đang ở chế độ chỉ đọc cho tới khi kết nối cloud ổn định.");
+      return;
+    }
+    onPlaylistsChange(next);
+  };
   const [active, setActive] = useState("");
   const [name, setName] = useState("");
   const [trackTitle, setTrackTitle] = useState("");
@@ -74,7 +86,6 @@ export default function MusicPlaylist({
   const [current, setCurrent] = useState(0);
   const [apiReady, setApiReady] = useState(false);
   const [playerReady, setPlayerReady] = useState(false);
-  const [canPersist, setCanPersist] = useState(true);
 
   const player = useRef<any>(null);
   const host = useRef<HTMLDivElement>(null);
@@ -89,58 +100,13 @@ export default function MusicPlaylist({
   playback.current = { current, trackCount: tracks.length, repeat };
 
   useEffect(() => {
-    let loaded: Playlist[] = [];
-    let safeToPersist = true;
-    try {
-      const raw = localStorage.getItem(STORAGE_KEY);
-      if (raw) {
-        const parsed: unknown = JSON.parse(raw);
-        if (isPlaylistArray(parsed)) loaded = parsed;
-        else {
-          localStorage.setItem(CORRUPT_KEY, raw);
-          const backupRaw = localStorage.getItem(BACKUP_KEY);
-          const backup: unknown = backupRaw ? JSON.parse(backupRaw) : null;
-          if (isPlaylistArray(backup)) {
-            loaded = backup;
-            onToastRef.current("Playlist đã được khôi phục từ bản sao lưu.");
-          } else {
-            safeToPersist = false;
-            onToastRef.current("Dữ liệu Playlist bị lỗi. Đã giữ bản gốc để tránh ghi đè.");
-          }
-        }
-      }
-    } catch {
-      try {
-        const raw = localStorage.getItem(STORAGE_KEY);
-        if (raw) localStorage.setItem(CORRUPT_KEY, raw);
-        const backupRaw = localStorage.getItem(BACKUP_KEY);
-        const backup: unknown = backupRaw ? JSON.parse(backupRaw) : null;
-        if (isPlaylistArray(backup)) {
-          loaded = backup;
-          onToastRef.current("Playlist đã được khôi phục từ bản sao lưu.");
-        } else {
-          safeToPersist = false;
-          onToastRef.current("Không thể đọc Playlist. Dữ liệu gốc đã được giữ lại.");
-        }
-      } catch {
-        safeToPersist = false;
-        onToastRef.current("Không thể đọc Playlist hoặc bản sao lưu. Dữ liệu chưa bị ghi đè.");
-      }
-    }
-    setCanPersist(safeToPersist);
-    setLists(loaded);
-    setActive(loaded[0]?.id ?? "");
-    setReady(true);
-  }, []);
-
-  useEffect(() => {
-    if (!ready || !canPersist) return;
+    if (!cloudReady) return;
     try {
       const previous = localStorage.getItem(STORAGE_KEY);
       if (previous) {
         try {
           const parsed: unknown = JSON.parse(previous);
-          if (isPlaylistArray(parsed)) localStorage.setItem(BACKUP_KEY, previous);
+          if (isMusicPlaylistArray(parsed)) localStorage.setItem(BACKUP_KEY, previous);
         } catch {
           // Keep invalid data out of the recovery backup.
         }
@@ -149,7 +115,11 @@ export default function MusicPlaylist({
     } catch {
       onToastRef.current("Không đủ bộ nhớ để lưu Playlist. Dữ liệu trên trang vẫn được giữ.");
     }
-  }, [lists, ready, canPersist]);
+  }, [lists, cloudReady]);
+
+  useEffect(() => {
+    if (!lists.some((item) => item.id === active)) setActive(lists[0]?.id ?? "");
+  }, [lists, active]);
 
   useEffect(() => {
     let cancelled = false;
@@ -327,6 +297,8 @@ export default function MusicPlaylist({
 
       {visible && (
         <>
+          {!cloudReady && <p role="status" className="mb-4 rounded-xl border border-amber-200 bg-amber-50 p-3 text-sm text-amber-800">Đang chờ dữ liệu Playlist từ cloud. Các thay đổi đang tạm khóa.</p>}
+          {cloudReady && !canEdit && <p role="alert" className="mb-4 rounded-xl border border-amber-200 bg-amber-50 p-3 text-sm text-amber-800">Playlist đang ở chế độ chỉ đọc để bảo vệ bản cloud. Hãy tải lại trang khi kết nối ổn định.</p>}
           <div className="mb-6">
             <div className="flex items-center gap-3">
               <div className="rounded-2xl bg-amber-100 p-3 text-amber-600">
